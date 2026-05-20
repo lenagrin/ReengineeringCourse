@@ -1,13 +1,5 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection.PortableExecutable;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace NetSdrClientApp.Messages
+﻿namespace NetSdrClientApp.Messages
 {
-    //TODO: analyze possible use of [StructLayout] for better performance and readability 
     public static class NetSdrMessageHelper
     {
         private const short _maxMessageLength = 8191;
@@ -38,15 +30,9 @@ namespace NetSdrClientApp.Messages
             ReceiverFrequency = 0x0020
         }
 
-        public static byte[] GetControlItemMessage(MsgTypes type, ControlItemCodes itemCode, byte[] parameters)
-        {
-            return GetMessage(type, itemCode, parameters);
-        }
+        public static byte[] GetControlItemMessage(MsgTypes type, ControlItemCodes itemCode, byte[] parameters) => GetMessage(type, itemCode, parameters);
 
-        public static byte[] GetDataItemMessage(MsgTypes type, byte[] parameters)
-        {
-            return GetMessage(type, ControlItemCodes.None, parameters);
-        }
+        public static byte[] GetDataItemMessage(MsgTypes type, byte[] parameters) => GetMessage(type, ControlItemCodes.None, parameters);
 
         private static byte[] GetMessage(MsgTypes type, ControlItemCodes itemCode, byte[] parameters)
         {
@@ -58,12 +44,9 @@ namespace NetSdrClientApp.Messages
 
             var headerBytes = GetHeader(type, itemCodeBytes.Length + parameters.Length);
 
-            List<byte> msg = new List<byte>();
-            msg.AddRange(headerBytes);
-            msg.AddRange(itemCodeBytes);
-            msg.AddRange(parameters);
+            List<byte> msg = [.. headerBytes, .. itemCodeBytes, .. parameters];
 
-            return msg.ToArray();
+            return [.. msg];
         }
 
         public static bool TranslateMessage(byte[] msg, out MsgTypes type, out ControlItemCodes itemCode, out ushort sequenceNumber, out byte[] body)
@@ -71,16 +54,16 @@ namespace NetSdrClientApp.Messages
             itemCode = ControlItemCodes.None;
             sequenceNumber = 0;
             bool success = true;
-            var msgEnumarable = msg as IEnumerable<byte>;
+            var msgEnumerable = msg as IEnumerable<byte>;
 
-            TranslateHeader(msgEnumarable.Take(_msgHeaderLength).ToArray(), out type, out int msgLength);
-            msgEnumarable = msgEnumarable.Skip(_msgHeaderLength);
+            TranslateHeader([.. msgEnumerable.Take(_msgHeaderLength)], out type, out int msgLength);
+            msgEnumerable = msgEnumerable.Skip(_msgHeaderLength);
             msgLength -= _msgHeaderLength;
 
             if (type < MsgTypes.DataItem0) // get item code
             {
-                var value = BitConverter.ToUInt16(msgEnumarable.Take(_msgControlItemLength).ToArray());
-                msgEnumarable = msgEnumarable.Skip(_msgControlItemLength);
+                var value = BitConverter.ToUInt16(msgEnumerable.Take(_msgControlItemLength).ToArray());
+                msgEnumerable = msgEnumerable.Skip(_msgControlItemLength);
                 msgLength -= _msgControlItemLength;
 
                 if (Enum.IsDefined(typeof(ControlItemCodes), value))
@@ -94,12 +77,12 @@ namespace NetSdrClientApp.Messages
             }
             else // get sequenceNumber
             {
-                sequenceNumber = BitConverter.ToUInt16(msgEnumarable.Take(_msgSequenceNumberLength).ToArray());
-                msgEnumarable = msgEnumarable.Skip(_msgSequenceNumberLength);
+                sequenceNumber = BitConverter.ToUInt16(msgEnumerable.Take(_msgSequenceNumberLength).ToArray());
+                msgEnumerable = msgEnumerable.Skip(_msgSequenceNumberLength);
                 msgLength -= _msgSequenceNumberLength;
             }
 
-            body = msgEnumarable.ToArray();
+            body = [.. msgEnumerable];
 
             success &= body.Length == msgLength;
 
@@ -109,9 +92,9 @@ namespace NetSdrClientApp.Messages
         public static IEnumerable<int> GetSamples(ushort sampleSize, byte[] body)
         {
             sampleSize /= 8; //to bytes
-            if (sampleSize  > 4)
+            if (sampleSize > 4)
             {
-                throw new ArgumentOutOfRangeException();
+                throw new ArgumentOutOfRangeException(sampleSize.ToString(), "sample size was bigger then 4");
             }
 
             var bodyEnumerable = body as IEnumerable<byte>;
