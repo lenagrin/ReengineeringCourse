@@ -6,8 +6,11 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-public class UdpClientWrapper : IUdpClient
+namespace NetSdrClientApp.Networking;
+
+public class UdpClientWrapper : IUdpClient, IDisposable
 {
+    private bool _disposed;
     private readonly IPEndPoint _localEndPoint;
     private CancellationTokenSource? _cts;
     private UdpClient? _udpClient;
@@ -21,9 +24,9 @@ public class UdpClientWrapper : IUdpClient
 
     public async Task StartListeningAsync()
     {
+        _cts?.Dispose(); 
         _cts = new CancellationTokenSource();
-        Console.WriteLine("Start listening for UDP messages...");
-
+        Console.WriteLine($"UDP: Receiver started on port {_localEndPoint.Port}...");
         try
         {
             _udpClient = new UdpClient(_localEndPoint);
@@ -32,16 +35,16 @@ public class UdpClientWrapper : IUdpClient
                 UdpReceiveResult result = await _udpClient.ReceiveAsync(_cts.Token);
                 MessageReceived?.Invoke(this, result.Buffer);
 
-                Console.WriteLine($"Received from {result.RemoteEndPoint}");
+                Console.WriteLine($"UDP Packet received from remote: {result.RemoteEndPoint}");
             }
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException)
         {
             //empty
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error receiving message: {ex.Message}");
+            Console.WriteLine($"UDP Error while receiving: {ex.Message}");
         }
     }
 
@@ -51,35 +54,51 @@ public class UdpClientWrapper : IUdpClient
         {
             _cts?.Cancel();
             _udpClient?.Close();
-            Console.WriteLine("Stopped listening for UDP messages.");
-        }
+            _udpClient?.Dispose();
+            Console.WriteLine("UDP: Incoming data listener has been stopped.");
+       }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error while stopping: {ex.Message}");
+            Console.WriteLine($"UDP Termination error: {ex.Message}");
         }
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!_disposed)
+        {
+            if (disposing)
+            {
+                StopListening();
+                _cts?.Dispose();
+                _cts = null;
+            }
+            _disposed = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
     }
 
     public void Exit()
     {
-        try
-        {
-            _cts?.Cancel();
-            _udpClient?.Close();
-            Console.WriteLine("Stopped listening for UDP messages.");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error while stopping: {ex.Message}");
-        }
+        StopListening();
+        Console.WriteLine("UDP Client: Service exited.");
     }
-
-    public override int GetHashCode()
+    
+public override bool Equals(object? obj)
+{
+    if (obj is UdpClientWrapper other)
     {
-        var payload = $"{nameof(UdpClientWrapper)}|{_localEndPoint.Address}|{_localEndPoint.Port}";
-
-        using var md5 = MD5.Create();
-        var hash = md5.ComputeHash(Encoding.UTF8.GetBytes(payload));
-
-        return BitConverter.ToInt32(hash, 0);
+        return _localEndPoint.Equals(other._localEndPoint);
     }
+    return false;
 }
+
+public override int GetHashCode()
+{
+    return HashCode.Combine(nameof(UdpClientWrapper), _localEndPoint.Address, _localEndPoint.Port);
+}}

@@ -5,22 +5,15 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-/// <summary>
-/// This program was designed for test purposes only
-/// Not for a review
-/// </summary>
-public class EchoServer
+namespace EchoServer;
+
+// Додаємо echoService в основний конструктор класу
+public class EchoServer(int port, IEchoService echoService)
 {
-    private readonly int _port;
-    private TcpListener _listener;
-    private CancellationTokenSource _cancellationTokenSource;
-
-
-    public EchoServer(int port)
-    {
-        _port = port;
-        _cancellationTokenSource = new CancellationTokenSource();
-    }
+    private readonly int _port = port;
+    private readonly IEchoService _echoService = echoService;
+    private TcpListener? _listener; // Виправлено: позначено як nullable
+    private readonly CancellationTokenSource _cancellationTokenSource = new();
 
     public async Task StartAsync()
     {
@@ -35,97 +28,61 @@ public class EchoServer
                 TcpClient client = await _listener.AcceptTcpClientAsync();
                 Console.WriteLine("Client connected.");
 
-                _ = Task.Run(() => HandleClientAsync(client, _cancellationTokenSource.Token));
+                _ = Task.Run(async () => {
+                    try {
+                        using NetworkStream stream = client.GetStream();
+                        await _echoService.HandleStreamAsync(stream, _cancellationTokenSource.Token);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException) {
+                        Console.WriteLine($"Error: {ex.Message}");
+                    }
+                    finally {
+                        client.Close();
+                        Console.WriteLine("Client disconnected.");
+                    }
+                });
             }
-            catch (ObjectDisposedException)
-            {
-                // Listener has been closed
-                break;
-            }
+            catch (ObjectDisposedException) { break; }
+            catch (Exception ex) { Console.WriteLine($"Listener error: {ex.Message}"); }
         }
 
         Console.WriteLine("Server shutdown.");
     }
 
-    private async Task HandleClientAsync(TcpClient client, CancellationToken token)
-    {
-        using (NetworkStream stream = client.GetStream())
-        {
-            try
-            {
-                byte[] buffer = new byte[8192];
-                int bytesRead;
-
-                while (!token.IsCancellationRequested && (bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, token)) > 0)
-                {
-                    // Echo back the received message
-                    await stream.WriteAsync(buffer, 0, bytesRead, token);
-                    Console.WriteLine($"Echoed {bytesRead} bytes to the client.");
-                }
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException))
-            {
-                Console.WriteLine($"Error: {ex.Message}");
-            }
-            finally
-            {
-                client.Close();
-                Console.WriteLine("Client disconnected.");
-            }
-        }
-    }
-
     public void Stop()
     {
         _cancellationTokenSource.Cancel();
-        _listener.Stop();
+        _listener?.Stop(); // Виправлено: безпечний виклик через ?
         _cancellationTokenSource.Dispose();
         Console.WriteLine("Server stopped.");
     }
 
+    // Змінено на static async Task, щоб працював await Task.Delay
     public static async Task Main(string[] args)
     {
-        EchoServer server = new EchoServer(5000);
-
-        // Start the server in a separate task
+        EchoServer server = new(5000, new EchoService());
         _ = Task.Run(() => server.StartAsync());
 
-        string host = "127.0.0.1"; // Target IP
-        int port = 60000;          // Target Port
-        int intervalMilliseconds = 5000; // Send every 3 seconds
+        using var sender = new UdpTimedSender("127.0.0.1", 60000);
+        sender.StartSending(5000);
 
-        using (var sender = new UdpTimedSender(host, port))
-        {
-            Console.WriteLine("Press any key to stop sending...");
-            sender.StartSending(intervalMilliseconds);
-
-            Console.WriteLine("Press 'q' to quit...");
-            while (Console.ReadKey(intercept: true).Key != ConsoleKey.Q)
-            {
-                // Just wait until 'q' is pressed
-            }
-
-            sender.StopSending();
-            server.Stop();
-            Console.WriteLine("Sender stopped.");
+        Console.WriteLine("Press 'q' to quit...");
+        while (Console.ReadKey(intercept: true).Key != ConsoleKey.Q) 
+        { 
+            await Task.Delay(100); 
         }
+
+        sender.StopSending();
+        server.Stop();
     }
 }
 
-
-public class UdpTimedSender : IDisposable
+public class UdpTimedSender(string host, int port) : IDisposable
 {
-    private readonly string _host;
-    private readonly int _port;
-    private readonly UdpClient _udpClient;
-    private Timer _timer;
-
-    public UdpTimedSender(string host, int port)
-    {
-        _host = host;
-        _port = port;
-        _udpClient = new UdpClient();
-    }
+    private readonly string _host = host;
+    private readonly int _port = port;
+    private readonly UdpClient _udpClient = new UdpClient();
+    private Timer? _timer; // Виправлено: позначено як nullable
 
     public void StartSending(int intervalMilliseconds)
     {
@@ -137,17 +94,16 @@ public class UdpTimedSender : IDisposable
 
     ushort i = 0;
 
-    private void SendMessageCallback(object state)
+    private void SendMessageCallback(object? state)
     {
         try
         {
-            //dummy data
-            Random rnd = new Random();
+            Random rnd = new();
             byte[] samples = new byte[1024];
             rnd.NextBytes(samples);
             i++;
 
-            byte[] msg = (new byte[] { 0x04, 0x84 }).Concat(BitConverter.GetBytes(i)).Concat(samples).ToArray();
+            byte[] msg = [.. (new byte[] { 0x04, 0x84 }), .. BitConverter.GetBytes(i), .. samples];
             var endpoint = new IPEndPoint(IPAddress.Parse(_host), _port);
 
             _udpClient.Send(msg, msg.Length, endpoint);
@@ -165,9 +121,25 @@ public class UdpTimedSender : IDisposable
         _timer = null;
     }
 
+    private bool _disposed = false;
+
     public void Dispose()
     {
-        StopSending();
-        _udpClient.Dispose();
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (_disposed)
+            return;
+
+        if (disposing)
+        {
+            StopSending();
+            _udpClient?.Dispose();
+        }
+
+        _disposed = true;
     }
 }
