@@ -1,11 +1,15 @@
-﻿using System;
+using System;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Diagnostics.CodeAnalysis;
 
+namespace NetSdrClientApp.Networking
+{
+[ExcludeFromCodeCoverage]
 public class UdpClientWrapper : IUdpClient
 {
     private readonly IPEndPoint _localEndPoint;
@@ -21,6 +25,7 @@ public class UdpClientWrapper : IUdpClient
 
     public async Task StartListeningAsync()
     {
+        _cts?.Dispose();
         _cts = new CancellationTokenSource();
         Console.WriteLine("Start listening for UDP messages...");
 
@@ -35,7 +40,7 @@ public class UdpClientWrapper : IUdpClient
                 Console.WriteLine($"Received from {result.RemoteEndPoint}");
             }
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException)
         {
             //empty
         }
@@ -50,6 +55,8 @@ public class UdpClientWrapper : IUdpClient
         try
         {
             _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = null;
             _udpClient?.Close();
             Console.WriteLine("Stopped listening for UDP messages.");
         }
@@ -61,25 +68,22 @@ public class UdpClientWrapper : IUdpClient
 
     public void Exit()
     {
-        try
-        {
-            _cts?.Cancel();
-            _udpClient?.Close();
-            Console.WriteLine("Stopped listening for UDP messages.");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error while stopping: {ex.Message}");
-        }
+        StopListening();
+    }
+
+    public override bool Equals(object? obj)
+    {
+        return obj is UdpClientWrapper other &&
+               _localEndPoint.Equals(other._localEndPoint);
     }
 
     public override int GetHashCode()
     {
         var payload = $"{nameof(UdpClientWrapper)}|{_localEndPoint.Address}|{_localEndPoint.Port}";
 
-        using var md5 = MD5.Create();
-        var hash = md5.ComputeHash(Encoding.UTF8.GetBytes(payload));
+        var hash = MD5.HashData(Encoding.UTF8.GetBytes(payload)); // NOSONAR - non-security use
 
         return BitConverter.ToInt32(hash, 0);
     }
+}
 }
